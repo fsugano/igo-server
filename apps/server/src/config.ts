@@ -19,6 +19,22 @@ export interface Config {
   uploadDir: string;
   /** Whether staff and admins must use two-step login before the operator pages work. On by default in production. */
   staffTotp: boolean;
+  /**
+   * New accounts must give an email address, and chat and messages need a confirmed one.
+   * On by default in production (EMAIL_REQUIRED=true|false).
+   */
+  emailRequired: boolean;
+  /** The site's address, for links in emails (APP_URL). */
+  appUrl: string;
+  resendApiKey: string | null;
+  /** Sender of emails, e.g. "囲碁対局場 <no-reply@example.com>" (MAIL_FROM). */
+  mailFrom: string;
+  /** Slack / Discord incoming webhook for error notifications. */
+  alertWebhookUrl: string | null;
+  /** Bearer token for /api/metrics. Unset: the endpoint is off. */
+  metricsToken: string | null;
+  /** New accounts per address per day. */
+  registrationsPerIpPerDay: number;
 }
 
 export function loadConfig(env = process.env): Config {
@@ -41,6 +57,13 @@ export function loadConfig(env = process.env): Config {
       .filter(Boolean),
     uploadDir: resolve(env.UPLOAD_DIR ?? 'data/uploads'),
     staffTotp: env.STAFF_TOTP ? env.STAFF_TOTP === 'required' : production,
+    emailRequired: env.EMAIL_REQUIRED ? env.EMAIL_REQUIRED === 'true' : production,
+    appUrl: (env.APP_URL ?? 'http://localhost:5173').replace(/\/$/, ''),
+    resendApiKey: env.RESEND_API_KEY || null,
+    mailFrom: env.MAIL_FROM ?? '囲碁対局場 <onboarding@resend.dev>',
+    alertWebhookUrl: env.ALERT_WEBHOOK_URL || null,
+    metricsToken: env.METRICS_TOKEN || null,
+    registrationsPerIpPerDay: Number(env.REGISTRATIONS_PER_IP_PER_DAY ?? (production ? 5 : 1000)),
   };
 }
 

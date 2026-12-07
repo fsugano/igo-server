@@ -71,6 +71,10 @@ export class Lobby {
     return true;
   }
 
+  get onlineCount(): number {
+    return this.online.size;
+  }
+
   isOnline(userId: string): boolean {
     return this.online.has(userId);
   }
