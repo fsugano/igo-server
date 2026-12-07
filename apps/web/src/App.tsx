@@ -12,6 +12,7 @@ import { BroadcastPage } from './pages/BroadcastPage';
 import { GamePage } from './pages/GamePage';
 import { LobbyPage } from './pages/LobbyPage';
 import { LegalPage } from './legal/LegalPage';
+import { EmailBanner, ForgotPage, ResetPasswordPage, VerifyEmailPage } from './pages/AccountPages';
 import { LoginPage } from './pages/LoginPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { getSocket } from './socket';
@@ -105,6 +106,7 @@ export function App() {
         </nav>
       </header>
       <main>
+        <EmailBanner />
         <Routes>
           <Route path="/" element={<LobbyPage />} />
           <Route path="/login" element={<LoginPage />} />
@@ -118,6 +120,9 @@ export function App() {
           <Route path="/admin/news" element={<AdminNewsPage />} />
           <Route path="/admin/reports" element={<AdminReportsPage />} />
           <Route path="/messages/:userId" element={<MessagesPage />} />
+          <Route path="/forgot" element={<ForgotPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/verify-email" element={<VerifyEmailPage />} />
           <Route path="/terms" element={<LegalPage doc="terms" />} />
           <Route path="/privacy" element={<LegalPage doc="privacy" />} />
           <Route path="*" element={<p className="empty">ページが見つかりません</p>} />
