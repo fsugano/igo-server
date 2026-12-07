@@ -63,6 +63,11 @@ export interface Account {
   totp: boolean;
   /** This account must turn two-step login on before the operator pages work. */
   totpRequired: boolean;
+  /** The confirmed address, and one waiting for its link to be opened. */
+  email: string | null;
+  pendingEmail: string | null;
+  /** Chat and messages need a confirmed address. */
+  emailRequired: boolean;
 }
 
 /** A login that needs a code from the authenticator app next. */
@@ -133,11 +138,20 @@ export const api = {
     request<{ recoveryCodes: string[]; account: Account }>('/api/me/totp/enable', { method: 'POST', body: JSON.stringify({ code }) }),
   totpDisable: (password: string, code: string) =>
     request<{ account: Account }>('/api/me/totp/disable', { method: 'POST', body: JSON.stringify({ password, code }) }),
-  register: (username: string, password: string, rank: string) =>
+  register: (username: string, password: string, rank: string, email: string) =>
     request<{ user: PublicUser }>('/api/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ username, password, rank }),
+      body: JSON.stringify({ username, password, rank, email }),
     }),
+  verifyEmail: (token: string) => request<{ ok: true }>('/api/auth/verify-email', { method: 'POST', body: JSON.stringify({ token }) }),
+  forgotPassword: (email: string) => request<{ ok: true }>('/api/auth/forgot', { method: 'POST', body: JSON.stringify({ email }) }),
+  resetPassword: (token: string, password: string) =>
+    request<{ ok: true }>('/api/auth/reset', { method: 'POST', body: JSON.stringify({ token, password }) }),
+  changeEmail: (email: string, password: string) =>
+    request<{ account: Account }>('/api/me/email', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  resendEmail: () => request<{ ok: true }>('/api/me/email/resend', { method: 'POST', body: '{}' }),
+  changePassword: (current: string, password: string) =>
+    request<{ ok: true }>('/api/me/password', { method: 'POST', body: JSON.stringify({ current, password }) }),
   logout: () => request('/api/auth/logout', { method: 'POST' }),
   profile: (username: string) =>
     request<{
@@ -208,6 +222,14 @@ const ERRORS: Record<string, string> = {
   no_such_target: '通報する対象が見つかりません（削除されたかもしれません）',
   no_such_user: 'その人は見つかりません',
   cannot_ban: 'この人は利用停止にできません',
+  invalid_email: 'メールアドレスを確認してください',
+  email_taken: 'そのメールアドレスは別のアカウントで使われています',
+  email_unverified: 'チャットとメッセージは、メールアドレスを確認してから使えます（設定の画面から）',
+  invalid_link: 'このリンクは使えません（期限が切れたか、すでに使われています）。もう一度やり直してください',
+  mail_cooldown: 'メールは1分に1回まで送れます。少し待ってからお試しください',
+  mail_failed: 'メールを送れませんでした。しばらくしてからお試しください',
+  no_pending_email: '確認待ちのメールアドレスはありません',
+  too_many_signups: '同じ場所からの新規登録が多すぎます。明日もう一度お試しください',
   opponent_connected: '相手はつながっています',
   too_early: 'まだ勝ちとして終えられません。もう少し待ってください',
   totp_required: '運営の画面を使うには、二段階認証の設定が必要です',

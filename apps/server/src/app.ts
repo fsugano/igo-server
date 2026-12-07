@@ -48,17 +48,33 @@ import { Settings } from './settings.js';
 import { Social } from './social.js';
 import { EventLimiter, originAllowed } from './socket-guard.js';
 import { otpauthUri } from './totp.js';
+import { Alerts } from './alerts.js';
+import { LogMailer, Mail, Mailer, ResendMailer, passwordChangedMail, resetMail, verifyMail } from './mail.js';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { UserRow, Users, dummyHash, toPublicUser, userJson, verifyPassword } from './users.js';
 
 const SESSION_COOKIE = 'sid';
 /** Finished games the record and style are computed from (the latest ones). */
 const STATS_GAMES = 300;
 
+const emailField = z.string().trim().max(254).email();
+const passwordField = z.string().min(8).max(200);
 const registerSchema = z.object({
   username: z.string().regex(/^[A-Za-z0-9_]{3,16}$/),
-  password: z.string().min(8).max(200),
+  password: passwordField,
   rank: z.string().regex(/^([1-9]|[12][0-9]|30)k$|^[1-9]d$/i),
+  email: z.union([emailField, z.literal('')]).optional(),
 });
+const tokenSchema = z.object({ token: z.string().min(10).max(100) });
+const forgotSchema = z.object({ email: emailField });
+const resetSchema = z.object({ token: z.string().min(10).max(100), password: passwordField });
+const changeEmailSchema = z.object({ email: emailField, password: z.string().max(200) });
+const changePasswordSchema = z.object({ current: z.string().max(200), password: passwordField });
+
+/** How long the links in emails work, and how often one person can be sent one. */
+const VERIFY_LINK_MINUTES = 24 * 60;
+const RESET_LINK_MINUTES = 60;
+const MAIL_COOLDOWN_MS = 60_000;
 const loginSchema = z.object({ username: z.string().max(32), password: z.string().max(200) });
 const secondFactorSchema = z.object({ ticket: z.string().max(100), code: z.string().max(20) });
 const totpCodeSchema = z.object({ code: z.string().max(20) });
@@ -99,6 +115,10 @@ export interface AppOptions extends Omit<BotOptions, 'engines'> {
   chat?: ChatResponder;
   /** Logins and sign-ups per minute from one address (tests raise it). */
   authPerMinute?: number;
+  /** Sends email. Default: Resend when RESEND_API_KEY is set, otherwise the server log. */
+  mailer?: Mailer;
+  /** Error notifications. Default: ALERT_WEBHOOK_URL. */
+  alerts?: Alerts;
 }
 
 export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
@@ -253,7 +273,10 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
       }
       broadcastLobby();
     },
-    error: (e) => app.log.error(e),
+    error: (e) => {
+      app.log.error(e);
+      alerts.error('game', e);
+    },
   }, Date.now, {
     engines,
     moveDelayMs: opts.moveDelayMs,
@@ -265,6 +288,57 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
   for (const g of games.live.values()) {
     for (const p of [g.black, g.white]) if (!p.bot) games.awaySince.set(p.id, Date.now());
   }
+
+  // ---- Email and error notifications ----
+
+  const mailer: Mailer =
+    opts.mailer ?? (config.resendApiKey ? new ResendMailer(config.resendApiKey, config.mailFrom) : new LogMailer((m) => app.log.warn(m)));
+  if (config.emailRequired && !mailer.delivers) {
+    app.log.warn('EMAIL_REQUIRED is on but RESEND_API_KEY is not set: confirmation emails are only written to this log');
+  }
+  const alerts = opts.alerts ?? new Alerts(config.alertWebhookUrl);
+  // Server errors (not the 4xx a client causes) reach the operators.
+  app.addHook('onError', async (req, _reply, err) => {
+    const code = (err as { statusCode?: number }).statusCode ?? 500;
+    if (code >= 500) alerts.error(`${req.method} ${req.routeOptions.url ?? req.url}`, err);
+  });
+
+  const lastMail = new Map<string, number>();
+  /** Sends a mail to someone, at most once a minute per person and kind (confirmation or reset). */
+  async function mailTo(userId: string, kind: 'verify' | 'reset', mail: Mail): Promise<'sent' | 'cooldown' | 'failed'> {
+    const now = Date.now();
+    const key = `${userId}:${kind}`;
+    if ((lastMail.get(key) ?? 0) > now - MAIL_COOLDOWN_MS) return 'cooldown';
+    lastMail.set(key, now);
+    if (lastMail.size > 10_000) lastMail.clear();
+    try {
+      await mailer.send(mail);
+    } catch (e) {
+      lastMail.delete(key);
+      app.log.error(e);
+      alerts.error('mail', e);
+      return 'failed';
+    }
+    return 'sent';
+  }
+  const mailError = { cooldown: { code: 429, error: 'mail_cooldown' }, failed: { code: 502, error: 'mail_failed' } } as const;
+  const sendVerify = async (u: { id: string; username: string }, email: string) => {
+    const token = await users.createEmailToken(u.id, 'verify', email, VERIFY_LINK_MINUTES);
+    return mailTo(u.id, 'verify', verifyMail(email, u.username, `${config.appUrl}/verify-email?token=${token}`));
+  };
+
+  /** New accounts per address per day (in memory: a restart forgets, which is fine for a limit like this). */
+  const signups = new Map<string, { day: number; n: number }>();
+  const signupAllowed = (ip: string) => {
+    const day = Math.floor(Date.now() / 86_400_000);
+    const s = signups.get(ip);
+    if (!s || s.day !== day) {
+      if (signups.size > 50_000) signups.clear();
+      signups.set(ip, { day, n: 1 });
+      return true;
+    }
+    return ++s.n <= config.registrationsPerIpPerDay;
+  };
 
   const cookieOpts = {
     path: '/',
@@ -307,8 +381,16 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
   app.addHook('onClose', async () => clearInterval(ticketSweep));
 
   const accountOf = async (u: UserRow) => {
-    const totp = await users.totpEnabled(u.id);
-    return { role: u.role, allowRecording: u.allow_recording, totp, totpRequired: u.role !== 'user' && config.staffTotp };
+    const [totp, mail] = await Promise.all([users.totpEnabled(u.id), users.emailState(u.id)]);
+    return {
+      role: u.role,
+      allowRecording: u.allow_recording,
+      totp,
+      totpRequired: u.role !== 'user' && config.staffTotp,
+      email: mail.email,
+      pendingEmail: mail.pending,
+      emailRequired: config.emailRequired,
+    };
   };
 
   async function startSession(reply: FastifyReply, user: UserRow) {
@@ -320,18 +402,136 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
 
   app.get('/api/health', async () => ({ ok: true }));
 
+  /** For uptime monitors: also checks the database. 503 when it does not answer. */
+  app.get('/api/health/ready', async (_req, reply) => {
+    try {
+      await db.query('SELECT 1');
+      return { ok: true };
+    } catch (e) {
+      app.log.error(e);
+      alerts.error('database', e);
+      return reply.code(503).send({ ok: false, error: 'database_unavailable' });
+    }
+  });
+
+  // Event loop delay: a busy server (e.g. the built-in AI) shows here before people notice.
+  const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+  loopDelay.enable();
+  app.addHook('onClose', async () => loopDelay.disable());
+  const startedAt = Date.now();
+
+  /** Numbers for monitoring, behind METRICS_TOKEN (Authorization: Bearer …). */
+  app.get('/api/metrics', async (req, reply) => {
+    if (!config.metricsToken || req.headers.authorization !== `Bearer ${config.metricsToken}`) {
+      return reply.code(404).send({ error: 'not_found' });
+    }
+    const mem = process.memoryUsage();
+    const live = [...games.live.values()].filter((g) => g.game.phase !== 'finished');
+    const out = {
+      uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
+      connections: io.engine.clientsCount,
+      onlineUsers: lobby.onlineCount,
+      liveGames: live.length,
+      liveGamesWithAi: live.filter((g) => g.bots.black || g.bots.white).length,
+      memoryMb: { rss: Math.round(mem.rss / 1e6), heapUsed: Math.round(mem.heapUsed / 1e6) },
+      eventLoopDelayMs: { mean: Math.round(loopDelay.mean / 1e6), p99: Math.round(loopDelay.percentile(99) / 1e6), max: Math.round(loopDelay.max / 1e6) },
+      db: { total: db.totalCount, idle: db.idleCount, waiting: db.waitingCount },
+    };
+    loopDelay.reset();
+    return out;
+  });
+
   app.post('/api/auth/register', authLimit, async (req, reply) => {
     const p = registerSchema.safeParse(req.body);
     if (!p.success) {
       // Report the first bad field so the form can say what to fix.
       const field = p.error.issues[0]?.path[0];
-      const error = field === 'username' || field === 'password' || field === 'rank' ? `invalid_${field}` : 'invalid_input';
+      const error = field === 'username' || field === 'password' || field === 'rank' || field === 'email' ? `invalid_${field}` : 'invalid_input';
       return reply.code(400).send({ error });
     }
+    const email = p.data.email || null;
+    if (config.emailRequired && !email) return reply.code(400).send({ error: 'invalid_email' });
+    if (email && (await users.emailTaken(email))) return reply.code(409).send({ error: 'email_taken' });
+    if (!signupAllowed(req.ip)) return reply.code(429).send({ error: 'too_many_signups' });
     const u = await users.create(p.data.username, p.data.password, ratingForRank(p.data.rank), p.data.rank.toLowerCase());
     if (u === 'taken') return reply.code(409).send({ error: 'username_taken' });
     await startSession(reply, u);
+    // The account exists even if the mail fails; the address can be sent again from the settings.
+    if (email) await sendVerify(u, email);
     return { user: toPublicUser(u) };
+  });
+
+  /** Opens the link from the confirmation mail (no login needed: it may be opened on another device). */
+  app.post('/api/auth/verify-email', authLimit, async (req, reply) => {
+    const p = tokenSchema.safeParse(req.body);
+    if (!p.success) return reply.code(400).send({ error: 'invalid_link' });
+    const r = await users.confirmEmail(p.data.token);
+    if (r === 'invalid') return reply.code(400).send({ error: 'invalid_link' });
+    if (r === 'email_taken') return reply.code(409).send({ error: 'email_taken' });
+    return { ok: true };
+  });
+
+  /** Forgotten password: mails a link to a confirmed address. The answer is the same whether or not it exists. */
+  app.post('/api/auth/forgot', authLimit, async (req, reply) => {
+    const p = forgotSchema.safeParse(req.body);
+    if (!p.success) return reply.code(400).send({ error: 'invalid_email' });
+    const u = await users.byEmail(p.data.email);
+    if (u) {
+      const token = await users.createEmailToken(u.id, 'reset', p.data.email, RESET_LINK_MINUTES);
+      await mailTo(u.id, 'reset', resetMail(p.data.email, u.username, `${config.appUrl}/reset-password?token=${token}`));
+    }
+    return { ok: true };
+  });
+
+  /** Sets a new password from the link. Every session ends; two-step login still applies at the next login. */
+  app.post('/api/auth/reset', authLimit, async (req, reply) => {
+    const p = resetSchema.safeParse(req.body);
+    if (!p.success) {
+      return reply.code(400).send({ error: p.error.issues[0]?.path[0] === 'password' ? 'invalid_password' : 'invalid_link' });
+    }
+    const t = await users.useEmailToken(p.data.token, 'reset');
+    if (!t) return reply.code(400).send({ error: 'invalid_link' });
+    await users.setPassword(t.userId, p.data.password);
+    await users.deleteSessions(t.userId);
+    return { ok: true };
+  });
+
+  app.post('/api/me/email', authLimit, async (req, reply) => {
+    const u = await currentUser(req);
+    if (!u) return reply.code(401).send({ error: 'login_required' });
+    const p = changeEmailSchema.safeParse(req.body);
+    if (!p.success) return reply.code(400).send({ error: 'invalid_email' });
+    const hash = await users.passwordHash(u.id);
+    if (!hash || !(await verifyPassword(p.data.password, hash))) return reply.code(401).send({ error: 'bad_password' });
+    if (await users.emailTaken(p.data.email, u.id)) return reply.code(409).send({ error: 'email_taken' });
+    const sent = await sendVerify(u, p.data.email);
+    if (sent !== 'sent') return reply.code(mailError[sent].code).send({ error: mailError[sent].error });
+    return { account: await accountOf(u) };
+  });
+
+  app.post('/api/me/email/resend', authLimit, async (req, reply) => {
+    const u = await currentUser(req);
+    if (!u) return reply.code(401).send({ error: 'login_required' });
+    const { pending } = await users.emailState(u.id);
+    if (!pending) return reply.code(400).send({ error: 'no_pending_email' });
+    const sent = await sendVerify(u, pending);
+    if (sent !== 'sent') return reply.code(mailError[sent].code).send({ error: mailError[sent].error });
+    return { ok: true };
+  });
+
+  /** Changing the password: the other devices are logged out, and the confirmed address is told. */
+  app.post('/api/me/password', authLimit, async (req, reply) => {
+    const u = await currentUser(req);
+    if (!u) return reply.code(401).send({ error: 'login_required' });
+    const p = changePasswordSchema.safeParse(req.body);
+    if (!p.success) return reply.code(400).send({ error: 'invalid_password' });
+    const hash = await users.passwordHash(u.id);
+    if (!hash || !(await verifyPassword(p.data.current, hash))) return reply.code(401).send({ error: 'bad_password' });
+    await users.setPassword(u.id, p.data.password);
+    await users.deleteOtherSessions(u.id, req.cookies[SESSION_COOKIE]);
+    const { email } = await users.emailState(u.id);
+    if (email) await mailer.send(passwordChangedMail(email, u.username)).catch((e) => app.log.error(e));
+    return { ok: true };
   });
 
   app.post('/api/auth/login', authLimit, async (req, reply) => {
@@ -929,6 +1129,7 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
           .then(() => fn(...args))
           .catch((e) => {
             app.log.error(e);
+            alerts.error('socket', e);
             (ack as (r: unknown) => void)({ ok: false, error: 'server_error' });
           });
       };
@@ -1042,6 +1243,7 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
       const u = needUser(ack);
       if (!u) return;
       if (!socket.rooms.has('lobby')) return ack({ ok: false, error: 'not_in_lobby' });
+      if (config.emailRequired && !(await users.emailVerified(u.id))) return ack({ ok: false, error: 'email_unverified' });
       const msg = await lobbyChat.post(u, text);
       if (!msg) return ack({ ok: false, error: 'invalid_chat' });
       io.to('lobby').emit('lobbychat:message', msg);
@@ -1092,6 +1294,7 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
     socket.on('dm:history', safe(async (userId, ack) => {
       const u = needUser(ack);
       if (!u) return;
+      if (config.emailRequired && !(await users.emailVerified(u.id))) return ack({ ok: false, error: 'email_unverified' });
       const other = await social.recipient(u.id, String(userId));
       if (typeof other === 'string') return ack({ ok: false, error: other });
       await social.markRead(u.id, other.id);
@@ -1338,5 +1541,5 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
     io.close();
   });
 
-  return { app, io, games, lobby, settings, challenges };
+  return { app, io, games, lobby, settings, challenges, alerts };
 }

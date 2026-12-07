@@ -14,6 +14,7 @@ export function LoginPage() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [rank, setRank] = useState('10k');
+  const [email, setEmail] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   /** Set once the password was right and a code from the authenticator app is needed. */
@@ -31,7 +32,7 @@ export function LoginPage() {
     }
     setBusy(true);
     try {
-      const r = mode === 'login' ? await api.login(username, password) : await api.register(username, password, rank);
+      const r = mode === 'login' ? await api.login(username, password) : await api.register(username, password, rank, email);
       if ('secondFactor' in r) {
         setTicket(r.ticket);
         setCode('');
@@ -136,6 +137,13 @@ export function LoginPage() {
         </label>
         {mode === 'register' && (
           <label>
+            メールアドレス
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" maxLength={254} required />
+            <small>確認のメールを送ります。パスワードを忘れたときにも使います（他の人には表示されません）</small>
+          </label>
+        )}
+        {mode === 'register' && (
+          <label>
             自己申告の棋力
             <select value={rank} onChange={(e) => setRank(e.target.value)}>
               {RANKS.map((r) => (
@@ -155,6 +163,11 @@ export function LoginPage() {
         <button className="primary" disabled={busy}>
           {mode === 'login' ? 'ログイン' : '登録して始める'}
         </button>
+        {mode === 'login' && (
+          <Link className="small-link" to="/forgot">
+            パスワードを忘れた方
+          </Link>
+        )}
       </form>
     </div>
   );

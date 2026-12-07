@@ -6,3 +6,4 @@ coverage
 test-results
 ai-engines.json
 data/
+backups/

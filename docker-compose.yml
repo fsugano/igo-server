@@ -24,6 +24,25 @@ services:
     depends_on:
       db:
         condition: service_healthy
+  # A backup of the database and pictures every day into the "backups" volume (kept 14 days).
+  # Copy that volume off the machine too; see README "バックアップ".
+  backup:
+    image: postgres:16
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/igo
+      BACKUP_DIR: /backups
+      UPLOAD_DIR: /data/uploads
+      BACKUP_KEEP_DAYS: 14
+    volumes:
+      - ./scripts:/scripts:ro
+      - backups:/backups
+      # Writable so that restore.sh can put pictures back.
+      - uploads:/data/uploads
+    entrypoint: ["bash", "-c", "while true; do /scripts/backup.sh || true; sleep 86400; done"]
+    depends_on:
+      db:
+        condition: service_healthy
 volumes:
   pgdata:
   uploads:
+  backups:

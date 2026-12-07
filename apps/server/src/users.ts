@@ -135,12 +135,14 @@ export class Users {
       await client.query(
         `UPDATE users SET username = 'deleted_' || id, display_name = '退会したユーザー', password_hash = '!', avatar_id = NULL,
            declared_rank = NULL, allow_recording = false, deleted_at = now(),
-           totp_secret = NULL, totp_pending = NULL, totp_last_step = NULL, totp_enabled_at = NULL
+           totp_secret = NULL, totp_pending = NULL, totp_last_step = NULL, totp_enabled_at = NULL,
+           email = NULL, email_verified_at = NULL
          WHERE id = $1`,
         [id],
       );
       for (const q of [
         'DELETE FROM sessions WHERE user_id = $1',
+        'DELETE FROM email_tokens WHERE user_id = $1',
         'DELETE FROM follows WHERE follower_id = $1 OR followee_id = $1',
         'DELETE FROM blocks WHERE blocker_id = $1 OR blocked_id = $1',
         'DELETE FROM direct_messages WHERE from_id = $1 OR to_id = $1',
@@ -190,6 +192,79 @@ export class Users {
       [hashToken(token)],
     );
     return r.rows[0] ?? null;
+  }
+
+  // ---- Email ----
+
+  /** The confirmed address, and one waiting to be confirmed (the latest unexpired link). */
+  async emailState(id: string): Promise<{ email: string | null; pending: string | null }> {
+    const r = await this.db.query<{ email: string | null; pending: string | null }>(
+      `SELECT u.email, (SELECT t.email FROM email_tokens t WHERE t.user_id = u.id AND t.purpose = 'verify' AND t.used_at IS NULL
+                         AND t.expires_at > now() ORDER BY t.created_at DESC LIMIT 1) AS pending
+       FROM users u WHERE u.id = $1`,
+      [id],
+    );
+    const row = r.rows[0];
+    return { email: row?.email ?? null, pending: row?.pending && row.pending !== row.email ? row.pending : null };
+  }
+
+  async emailVerified(id: string): Promise<boolean> {
+    const r = await this.db.query('SELECT 1 FROM users WHERE id = $1 AND email IS NOT NULL', [id]);
+    return !!r.rowCount;
+  }
+
+  /** Whether another account already confirmed this address. */
+  async emailTaken(email: string, exceptId?: string): Promise<boolean> {
+    const r = await this.db.query('SELECT 1 FROM users WHERE lower(email) = lower($1) AND id <> $2', [email, exceptId ?? '0']);
+    return !!r.rowCount;
+  }
+
+  /** A new one-time link; earlier unused ones for the same purpose stop working. */
+  async createEmailToken(userId: string, purpose: 'verify' | 'reset', email: string, minutes: number): Promise<string> {
+    const token = randomBytes(32).toString('base64url');
+    await this.db.query('UPDATE email_tokens SET used_at = now() WHERE user_id = $1 AND purpose = $2 AND used_at IS NULL', [userId, purpose]);
+    await this.db.query(
+      `INSERT INTO email_tokens (token_hash, user_id, purpose, email, expires_at) VALUES ($1, $2, $3, $4, now() + make_interval(mins => $5))`,
+      [hashToken(token), userId, purpose, email, minutes],
+    );
+    return token;
+  }
+
+  /** Uses up a link. Returns its user and address, or null if unknown, used or expired. */
+  async useEmailToken(token: string, purpose: 'verify' | 'reset'): Promise<{ userId: string; email: string } | null> {
+    const r = await this.db.query<{ user_id: string; email: string }>(
+      `UPDATE email_tokens SET used_at = now()
+       WHERE token_hash = $1 AND purpose = $2 AND used_at IS NULL AND expires_at > now() RETURNING user_id, email`,
+      [hashToken(token), purpose],
+    );
+    const row = r.rows[0];
+    return row ? { userId: String(row.user_id), email: row.email } : null;
+  }
+
+  /** Confirms an address from its link. */
+  async confirmEmail(token: string): Promise<{ userId: string } | 'invalid' | 'email_taken'> {
+    const t = await this.useEmailToken(token, 'verify');
+    if (!t) return 'invalid';
+    if (await this.emailTaken(t.email, t.userId)) return 'email_taken';
+    const r = await this.db.query('UPDATE users SET email = $2, email_verified_at = now() WHERE id = $1 AND deleted_at IS NULL', [t.userId, t.email]);
+    return r.rowCount ? { userId: t.userId } : 'invalid';
+  }
+
+  /** The person a confirmed address belongs to, for resetting a password. */
+  async byEmail(email: string): Promise<UserRow | null> {
+    const r = await this.db.query<UserRow>(
+      `SELECT ${USER_COLUMNS} FROM users WHERE lower(email) = lower($1) AND deleted_at IS NULL AND banned_at IS NULL AND bot IS NULL`,
+      [email],
+    );
+    return r.rows[0] ?? null;
+  }
+
+  async setPassword(id: string, password: string): Promise<void> {
+    await this.db.query('UPDATE users SET password_hash = $2 WHERE id = $1', [id, await hashPassword(password)]);
+  }
+
+  async deleteSessions(userId: string): Promise<void> {
+    await this.db.query('DELETE FROM sessions WHERE user_id = $1', [userId]);
   }
 
   // ---- Two-step login (TOTP) ----
