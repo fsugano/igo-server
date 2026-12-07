@@ -578,3 +578,10 @@ button.link.danger { color: var(--danger); }
 /* Connection lost (ours or the opponent's) */
 .notice.warn { background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .notice.away .buttons { margin-top: 8px; }
+
+/* Terms and privacy */
+.legal { max-width: 760px; margin: 0 auto; line-height: 1.8; }
+.legal h3 { font-size: 1.4rem; }
+.legal h4 { font-size: 1.1rem; margin-top: 1.6em; }
+.site-footer { display: flex; justify-content: center; gap: 16px; padding: 24px 16px calc(24px + env(safe-area-inset-bottom)); font-size: 0.85rem; color: var(--muted); }
+.site-footer a { color: var(--muted); }

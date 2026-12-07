@@ -11,6 +11,7 @@ import { AdminPage } from './pages/AdminPage';
 import { BroadcastPage } from './pages/BroadcastPage';
 import { GamePage } from './pages/GamePage';
 import { LobbyPage } from './pages/LobbyPage';
+import { LegalPage } from './legal/LegalPage';
 import { LoginPage } from './pages/LoginPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { getSocket } from './socket';
@@ -117,9 +118,15 @@ export function App() {
           <Route path="/admin/news" element={<AdminNewsPage />} />
           <Route path="/admin/reports" element={<AdminReportsPage />} />
           <Route path="/messages/:userId" element={<MessagesPage />} />
+          <Route path="/terms" element={<LegalPage doc="terms" />} />
+          <Route path="/privacy" element={<LegalPage doc="privacy" />} />
           <Route path="*" element={<p className="empty">ページが見つかりません</p>} />
         </Routes>
       </main>
+      <footer className="site-footer">
+        <Link to="/terms">利用規約</Link>
+        <Link to="/privacy">プライバシーポリシー</Link>
+      </footer>
       <ChallengeCenter />
       <UpdateNotice />
     </div>

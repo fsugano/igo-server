@@ -1,5 +1,5 @@
 import { FormEvent, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { useAuth } from '../auth';
 
@@ -147,6 +147,11 @@ export function LoginPage() {
           </label>
         )}
         {error && <p className="error">{error}</p>}
+        {mode === 'register' && (
+          <small>
+            登録すると、<Link to="/terms">利用規約</Link>と<Link to="/privacy">プライバシーポリシー</Link>に同意したことになります。
+          </small>
+        )}
         <button className="primary" disabled={busy}>
           {mode === 'login' ? 'ログイン' : '登録して始める'}
         </button>
