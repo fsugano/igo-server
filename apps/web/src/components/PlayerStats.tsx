@@ -86,7 +86,7 @@ function Record({ record: r, games, limit }: { record: PlayerRecord; games: numb
         </tbody>
       </table>
       <p className="meta">
-        勝ち方：中押し {r.winsBy.resign} ・ 時間 {r.winsBy.time} ・ 目数 {r.winsBy.points}　／　負け方：中押し {r.lossesBy.resign} ・ 時間{' '}
+        勝ち方：中押し {r.winsBy.resign} ・ 時間・切断 {r.winsBy.time} ・ 目数 {r.winsBy.points}　／　負け方：中押し {r.lossesBy.resign} ・ 時間・切断{' '}
         {r.lossesBy.time} ・ 目数 {r.lossesBy.points}
       </p>
       {r.opponents.length > 0 && (

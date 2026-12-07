@@ -159,12 +159,14 @@ export function narrateResult(lang: NarrationLang, result: string, names: Narrat
   if (lang === 'ja') {
     if (how === 'R') return `${subject}の中押し勝ちです。`;
     if (how === 'T') return `${subject}の時間勝ちです。`;
+    if (how === 'F') return `相手の接続が切れたため、${subject}の勝ちです。`;
     const v = Number(how);
     const whole = Math.floor(v);
     return `${subject}の${whole ? `${whole}目` : ''}${v % 1 ? '半' : ''}勝ちです。`;
   }
   if (how === 'R') return `${subject} wins by resignation.`;
   if (how === 'T') return `${subject} wins on time.`;
+  if (how === 'F') return `${subject} wins: the opponent disconnected.`;
   return `${subject} wins by ${how} point${how === '1' ? '' : 's'}.`;
 }
 

@@ -88,6 +88,10 @@ export interface GameView {
   spectators: number;
   chat: ChatMessage[];
   ratingChange?: { black: number; white: number } | null;
+  /** Since when (server ms) each player has had no connection, or null. Computer players are always null. */
+  away?: { black: number | null; white: number | null };
+  /** How long a player must be gone before the opponent may claim the game. */
+  awayClaimMs?: number;
 }
 
 /** What someone in the online list is doing. */
@@ -246,6 +250,8 @@ export interface ClientToServerEvents {
   'game:toggleDead': (gameId: string, point: number, ack: Ack) => void;
   'game:acceptScore': (gameId: string, ack: Ack) => void;
   'game:resume': (gameId: string, ack: Ack) => void;
+  /** Ends the game as a win when the opponent has been disconnected long enough. */
+  'game:claimAway': (gameId: string, ack: Ack) => void;
   'game:chat': (gameId: string, text: string, ack: Ack) => void;
   /** Spectators only: receive the evaluation gauge of a live game (refused for its players). */
   'gauge:watch': (gameId: string, ack: Ack<{ gauge: GaugeState }>) => void;

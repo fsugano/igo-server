@@ -111,7 +111,8 @@ export function playerRecord(games: StatsGame[]): PlayerRecord {
     opps.set(g.opponent, opp);
 
     const how = g.result!.slice(2);
-    const kind = how === 'R' ? 'resign' : how === 'T' ? 'time' : 'points';
+    // A win because the opponent disconnected counts with time wins (neither was decided on the board).
+    const kind = how === 'R' ? 'resign' : how === 'T' || how === 'F' ? 'time' : 'points';
     if (o === 'W') rec.winsBy[kind]++;
     if (o === 'L') rec.lossesBy[kind]++;
 
@@ -246,7 +247,7 @@ export function judgeStyle(games: StatsGame[]): PlayStyle {
 
   const finished = games.map((g) => ({ o: outcomeOf(g.result, g.color), how: g.result?.slice(2) }));
   const wins = finished.filter((f) => f.o === 'W');
-  const earlyWins = wins.filter((f) => f.how === 'R' || f.how === 'T').length;
+  const earlyWins = wins.filter((f) => f.how === 'R' || f.how === 'T' || f.how === 'F').length;
 
   const lowShare = openingMoves ? openingLow / openingMoves : 0.5;
   const contactRate = ownMoves ? contact / ownMoves : 0;

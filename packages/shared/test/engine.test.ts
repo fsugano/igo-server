@@ -139,6 +139,11 @@ describe('game', () => {
     g2.timeout(WHITE);
     expect(g2.result).toBe('B+T');
     expect(g2.snapshot().score).toBeNull();
+    const g3 = new Game(S9);
+    g3.forfeit(BLACK);
+    expect(g3.result).toBe('W+F');
+    expect(g3.snapshot().score).toBeNull();
+    expect(g3.forfeit(WHITE)).toBe('wrong_phase');
   });
 
   it('replays from a move list', () => {

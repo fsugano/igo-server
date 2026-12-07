@@ -170,6 +170,16 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
     return n;
   };
 
+  /** Records a player going away or coming back, and shows it in their games. */
+  function setAway(userId: string, away: boolean) {
+    if (away === games.awaySince.has(userId)) return;
+    // Only players are tracked: for anyone else being away means nothing.
+    if (away && !games.playing(userId).length) return;
+    if (away) games.awaySince.set(userId, Date.now());
+    else games.awaySince.delete(userId);
+    for (const g of games.playing(userId)) io.to(gameRoom(g.id)).emit('game:update', games.view(g, spectators(g.id)));
+  }
+
   // ---- Evaluation gauge ----
   // Players never receive it; spectators see it a few moves late in games a person plays in.
   const gaugeRoom = (id: string) => `gauge:${id}`;
@@ -228,6 +238,8 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
       }
     },
     finished: async (g) => {
+      // Someone still away has nothing left to be claimed once their games are over.
+      for (const p of [g.black, g.white]) if (!games.playing(p.id).length) games.awaySince.delete(p.id);
       // Once the game is over nothing is hidden any more.
       if (gaugeWatchers(g.id)) emitGauge(g, true);
       gauge.forget(g.id);
@@ -242,8 +254,17 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
       broadcastLobby();
     },
     error: (e) => app.log.error(e),
-  }, Date.now, { engines, moveDelayMs: opts.moveDelayMs, aiVsAiDelayMs: opts.aiVsAiDelayMs });
+  }, Date.now, {
+    engines,
+    moveDelayMs: opts.moveDelayMs,
+    aiVsAiDelayMs: opts.aiVsAiDelayMs,
+    awayClaimMs: opts.awayClaimMs ?? (process.env.AWAY_CLAIM_SECONDS ? Number(process.env.AWAY_CLAIM_SECONDS) * 1000 : undefined),
+  });
   await games.loadActive();
+  // After a restart nobody is connected yet: players count as away until they come back.
+  for (const g of games.live.values()) {
+    for (const p of [g.black, g.white]) if (!p.bot) games.awaySince.set(p.id, Date.now());
+  }
 
   const cookieOpts = {
     path: '/',
@@ -892,6 +913,7 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
     if (me) {
       lobby.connect(me);
       socket.join(userRoom(me.id));
+      setAway(me.id, false);
       broadcastLobby();
     }
     const needUser = (ack: (r: { ok: false; error: string }) => void) => {
@@ -1190,6 +1212,7 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
     socket.on('game:toggleDead', gameAction((u, id, point: number) => games.toggleDead(id, u.id, Number(point))));
     socket.on('game:acceptScore', gameAction((u, id) => games.acceptScore(id, u.id)));
     socket.on('game:resume', gameAction((u, id) => games.resume(id, u.id)));
+    socket.on('game:claimAway', gameAction((u, id) => games.claimAway(id, u.id)));
 
     socket.on('game:chat', safe((gameId, text, ack) => {
       const u = needUser(ack);
@@ -1206,6 +1229,8 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
 
     socket.on('disconnect', () => {
       if (!me) limiter.forget(limitKey);
+      // The last connection of a player gone: the opponent is told, and may claim the game after a while.
+      if (me && !io.sockets.adapter.rooms.get(userRoom(me.id))?.size) setAway(me.id, true);
       if (me && lobby.disconnect(me.id)) {
         challenges.dropUser(me.id);
         broadcastLobby();

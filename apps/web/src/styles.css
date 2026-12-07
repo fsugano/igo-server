@@ -574,3 +574,7 @@ button.link.danger { color: var(--danger); }
 .totp-secret { display: inline-block; margin-left: 4px; font-size: 0.95em; letter-spacing: 0.05em; word-break: break-all; }
 .recovery-codes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; padding: 12px 16px; margin: 0; list-style: none; border: 1px dashed var(--line); border-radius: 8px; }
 .recovery-codes code { font-size: 1.05em; letter-spacing: 0.05em; }
+
+/* Connection lost (ours or the opponent's) */
+.notice.warn { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.notice.away .buttons { margin-top: 8px; }

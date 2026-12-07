@@ -208,6 +208,8 @@ const ERRORS: Record<string, string> = {
   no_such_target: '通報する対象が見つかりません（削除されたかもしれません）',
   no_such_user: 'その人は見つかりません',
   cannot_ban: 'この人は利用停止にできません',
+  opponent_connected: '相手はつながっています',
+  too_early: 'まだ勝ちとして終えられません。もう少し待ってください',
   totp_required: '運営の画面を使うには、二段階認証の設定が必要です',
   totp_already_enabled: '二段階認証はすでに有効です',
   bad_code: '確認コードが違います。アプリに表示されている最新のコードを入力してください',

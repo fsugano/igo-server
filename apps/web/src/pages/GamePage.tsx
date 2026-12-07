@@ -18,6 +18,7 @@ export function resultText(r: string | null): string {
   const how = r.slice(2);
   if (how === 'R') return `${winner}の中押し勝ち`;
   if (how === 'T') return `${winner}の時間勝ち`;
+  if (how === 'F') return `${winner}の勝ち（相手の接続切れ）`;
   const n = Number(how);
   const whole = Math.floor(n);
   return `${winner}の${whole ? `${whole}目` : ''}${n % 1 ? '半' : ''}勝ち`;
@@ -105,6 +106,8 @@ function LiveGame({ initial }: { initial: GameView }) {
   const [chat, setChat] = useState<ChatMessage[]>(initial.chat);
   const [error, setError] = useState('');
   const prevMoves = useRef(initial.state.moves.length);
+  /** Our own connection: the board cannot be trusted while it is down. */
+  const [connected, setConnected] = useState(() => getSocket().connected);
 
   useEffect(() => {
     const s = getSocket();
@@ -119,12 +122,17 @@ function LiveGame({ initial }: { initial: GameView }) {
     const onChat = (gid: string, m: ChatMessage) => {
       if (gid === initial.id) setChat((c) => [...c, m]);
     };
+    const onConnection = () => setConnected(s.connected);
     s.on('game:update', onUpdate);
     s.on('game:chat', onChat);
+    s.on('connect', onConnection);
+    s.on('disconnect', onConnection);
     const t = setInterval(() => setNow(Date.now()), 250);
     return () => {
       s.off('game:update', onUpdate);
       s.off('game:chat', onChat);
+      s.off('connect', onConnection);
+      s.off('disconnect', onConnection);
       clearInterval(t);
     };
   }, [initial.id]);
@@ -170,6 +178,15 @@ function LiveGame({ initial }: { initial: GameView }) {
     } else if (myTurn) play(p);
     else if (me && st.phase === 'scoring') void act('game:toggleDead', p);
   };
+
+  // The opponent's connection (players only see theirs; spectators see both).
+  const opponentColor = me === BLACK ? 'white' : 'black';
+  const awayFor = (c: 'black' | 'white') => {
+    const since = view.away?.[c];
+    return since == null ? null : Math.max(0, now - offset - since);
+  };
+  const opponentAway = me !== null && st.phase !== 'finished' ? awayFor(opponentColor) : null;
+  const claimAfter = view.awayClaimMs ?? 60_000;
 
   const status =
     st.phase === 'finished'
@@ -223,6 +240,47 @@ function LiveGame({ initial }: { initial: GameView }) {
           clock={<Clock settings={view.clock} clock={view.clocks.black} elapsed={elapsed} running={st.phase === 'playing' && st.toMove === BLACK} />}
           ratingChange={view.ratingChange?.black}
         />
+        {!connected && st.phase !== 'finished' && (
+          <p className="notice warn" role="status">
+            サーバーとの接続が切れました。再接続しています…（時計は進んでいます）
+          </p>
+        )}
+        {opponentAway !== null && (
+          <div className="notice warn away" role="status">
+            相手の接続が切れています（{Math.floor(opponentAway / 1000)}秒）。相手の時計は進んでいます。
+            {opponentAway >= claimAfter ? (
+              <>
+                <br />
+                待ち続けることも、この対局を勝ちとして終えることもできます。
+                <div className="buttons">
+                  <button
+                    className="primary"
+                    onClick={() => {
+                      if (confirm('相手の接続切れで、この対局をあなたの勝ちとして終えますか？')) void act('game:claimAway');
+                    }}
+                  >
+                    勝ちとして終える
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <br />
+                {Math.ceil((claimAfter - opponentAway) / 1000)}秒たっても戻らなければ、勝ちとして終えられます。
+              </>
+            )}
+          </div>
+        )}
+        {me === null &&
+          st.phase !== 'finished' &&
+          (['black', 'white'] as const).map((c) => {
+            const t = awayFor(c);
+            return t === null ? null : (
+              <p key={c} className="meta">
+                {c === 'black' ? '黒' : '白'}の対局者の接続が切れています（{Math.floor(t / 1000)}秒）
+              </p>
+            );
+          })}
         <div className={`status${st.phase === 'finished' ? ' result' : ''}`}>{status}</div>
         <div className="meta">
           {st.moves.length}手目{last ? `（${last.c === BLACK ? '黒' : '白'} ${pointName(last.p, st.settings.size)}）` : ''} · コミ

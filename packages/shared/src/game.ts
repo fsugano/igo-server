@@ -111,6 +111,13 @@ export class Game {
     return null;
   }
 
+  /** The player left the game (disconnected and did not come back); the opponent claimed the win. SGF "+F". */
+  forfeit(color: Stone): GameError | null {
+    if (this.phase === 'finished') return 'wrong_phase';
+    this.finish(`${color === BLACK ? 'W' : 'B'}+F`);
+    return null;
+  }
+
   /** In the scoring phase, toggles the whole chain at p between alive and dead. */
   toggleDead(p: number): GameError | null {
     if (this.phase !== 'scoring') return 'wrong_phase';
@@ -183,7 +190,7 @@ export class Game {
 
   private hasCountedScore(): boolean {
     if (this.phase === 'scoring') return true;
-    return this.phase === 'finished' && !!this.result && !/\+[RT]$/.test(this.result);
+    return this.phase === 'finished' && !!this.result && !/\+[RTF]$/.test(this.result);
   }
 
   private finish(result: string) {
