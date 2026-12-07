@@ -3,6 +3,7 @@ import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { MyProfile, api, errorText } from '../api';
 import { useAuth } from '../auth';
+import { SecuritySection } from '../components/SecuritySection';
 import { Avatar, LevelBadge } from '../components/UserBits';
 
 const ACCEPT = 'image/jpeg,image/png,image/webp';
@@ -178,6 +179,8 @@ export function SettingsPage() {
           レベルは強さではなく、どれだけ打ったかを表します。4手以上で終局した対局を数えます（AI との対局は1日10局、同じ相手とは1日5局まで）。
         </small>
       </section>
+
+      <SecuritySection />
 
       <LeaveSection />
     </div>

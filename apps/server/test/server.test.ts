@@ -43,7 +43,7 @@ beforeAll(async () => {
   await db.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
   await migrate(db);
   const engines = [new BuiltinEngine(BUILTIN_LEVELS[0], 1), stub];
-  const { app } = await buildApp({ ...loadConfig({}), databaseUrl: url, uploadDir: mkdtempSync(join(tmpdir(), 'igo-uploads-')) }, db, { engines, moveDelayMs: 0, aiVsAiDelayMs: 0, authPerMinute: 100 });
+  const { app } = await buildApp({ ...loadConfig({}), databaseUrl: url, uploadDir: mkdtempSync(join(tmpdir(), 'igo-uploads-')) }, db, { engines, moveDelayMs: 0, aiVsAiDelayMs: 0, authPerMinute: 100, awayClaimMs: 300 });
   await app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
   close = async () => {
@@ -246,6 +246,34 @@ describe('play', () => {
     expect((await emit(sb, 'game:resign', gameId)).ok).toBe(true);
     expect((await fin).state.result).toBe('W+R');
     expect((await emit(sb, 'seek:create', seek)).ok).toBe(true);
+  });
+
+  it('tells the opponent when a player disconnects, and lets them claim the game after a while', async () => {
+    const b = await register('dropper');
+    const w = await register('stayer');
+    const sb = await connect(b.cookie);
+    const sw = await connect(w.cookie);
+    const created = await emit(sb, 'seek:create', seek);
+    const { gameId } = await emit(sw, 'seek:accept', created.seek.id);
+    expect((await emit(sw, 'game:join', gameId)).game.away).toEqual({ black: null, white: null });
+    expect((await emit(sw, 'game:claimAway', gameId)).error).toBe('opponent_connected');
+
+    // Black's only connection drops; coming back clears it.
+    let away = nextUpdate(sw, (g) => g.away?.black != null);
+    sb.close();
+    expect((await away).away?.white).toBeNull();
+    const back = nextUpdate(sw, (g) => g.away?.black === null);
+    const sb2 = await connect(b.cookie);
+    await back;
+
+    away = nextUpdate(sw, (g) => g.away?.black != null);
+    sb2.close();
+    await away;
+    expect((await emit(sw, 'game:claimAway', gameId)).error).toBe('too_early');
+    await new Promise((r) => setTimeout(r, 350));
+    const fin = nextUpdate(sw, (g) => g.state.phase === 'finished');
+    expect((await emit(sw, 'game:claimAway', gameId)).ok).toBe(true);
+    expect((await fin).state.result).toBe('W+F');
   });
 });
 

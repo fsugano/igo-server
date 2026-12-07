@@ -59,6 +59,16 @@ export interface MyProfile {
 export interface Account {
   role: Role;
   allowRecording: boolean;
+  /** Two-step login is on. */
+  totp: boolean;
+  /** This account must turn two-step login on before the operator pages work. */
+  totpRequired: boolean;
+}
+
+/** A login that needs a code from the authenticator app next. */
+export interface SecondFactorNeeded {
+  secondFactor: true;
+  ticket: string;
 }
 
 export interface AdminSettings {
@@ -113,7 +123,16 @@ export const api = {
       `/api/admin/broadcast/${encodeURIComponent(id)}`,
     ),
   login: (username: string, password: string) =>
-    request<{ user: PublicUser }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
+    request<{ user: PublicUser } | SecondFactorNeeded>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
+  loginCode: (ticket: string, code: string) =>
+    request<{ user: PublicUser; recoveryCodesLeft?: number }>('/api/auth/totp', { method: 'POST', body: JSON.stringify({ ticket, code }) }),
+  totpStatus: () => request<{ enabled: boolean; recoveryCodesLeft: number }>('/api/me/totp'),
+  totpSetup: (password: string) =>
+    request<{ secret: string; uri: string }>('/api/me/totp/setup', { method: 'POST', body: JSON.stringify({ password }) }),
+  totpEnable: (code: string) =>
+    request<{ recoveryCodes: string[]; account: Account }>('/api/me/totp/enable', { method: 'POST', body: JSON.stringify({ code }) }),
+  totpDisable: (password: string, code: string) =>
+    request<{ account: Account }>('/api/me/totp/disable', { method: 'POST', body: JSON.stringify({ password, code }) }),
   register: (username: string, password: string, rank: string) =>
     request<{ user: PublicUser }>('/api/auth/register', {
       method: 'POST',
@@ -189,6 +208,12 @@ const ERRORS: Record<string, string> = {
   no_such_target: '通報する対象が見つかりません（削除されたかもしれません）',
   no_such_user: 'その人は見つかりません',
   cannot_ban: 'この人は利用停止にできません',
+  opponent_connected: '相手はつながっています',
+  too_early: 'まだ勝ちとして終えられません。もう少し待ってください',
+  totp_required: '運営の画面を使うには、二段階認証の設定が必要です',
+  totp_already_enabled: '二段階認証はすでに有効です',
+  bad_code: '確認コードが違います。アプリに表示されている最新のコードを入力してください',
+  login_expired: '時間が経ったか、間違いが続いたため、もう一度ログインしてください',
   offline: '接続されていません。インターネットへの接続を確かめてください',
 };
 

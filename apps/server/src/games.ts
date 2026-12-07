@@ -65,6 +65,8 @@ export interface BotOptions {
   /** Minimum time a computer move takes against a person, and between two engines (so people can watch). */
   moveDelayMs?: number;
   aiVsAiDelayMs?: number;
+  /** How long a player must be disconnected before the opponent may claim the game (default 60 s). */
+  awayClaimMs?: number;
 }
 
 export type Result = { ok: true } | { ok: false; error: string };
@@ -92,6 +94,9 @@ export class GameService {
   readonly engines: Map<string, Engine>;
   private moveDelayMs: number;
   private aiVsAiDelayMs: number;
+  readonly awayClaimMs: number;
+  /** People with no connection, and since when. Kept by the app as sockets come and go. */
+  readonly awaySince = new Map<string, number>();
   private stopped = false;
 
   constructor(
@@ -103,6 +108,7 @@ export class GameService {
     this.engines = bots.engines ?? new Map();
     this.moveDelayMs = bots.moveDelayMs ?? 400;
     this.aiVsAiDelayMs = bots.aiVsAiDelayMs ?? 1000;
+    this.awayClaimMs = bots.awayClaimMs ?? 60_000;
   }
 
   /** Restores active games after a restart. The player to move gets a fresh turn start. */
@@ -174,7 +180,32 @@ export class GameService {
       spectators,
       chat: g.chat,
       ratingChange: g.ratingChange,
+      away: {
+        black: g.bots.black ? null : (this.awaySince.get(g.black.id) ?? null),
+        white: g.bots.white ? null : (this.awaySince.get(g.white.id) ?? null),
+      },
+      awayClaimMs: this.awayClaimMs,
     };
+  }
+
+  /** Games still being played by this person. */
+  playing(userId: string): LiveGame[] {
+    return [...this.live.values()].filter((g) => g.game.phase !== 'finished' && (g.black.id === userId || g.white.id === userId));
+  }
+
+  /**
+   * The opponent has been disconnected for awayClaimMs: the game ends as a win (result "+F").
+   * Their clock kept running meanwhile, so the game would also have ended on time eventually.
+   */
+  claimAway(id: string, userId: string): Promise<Result> {
+    return this.act(id, userId, true, (g, color) => {
+      const other = color === BLACK ? WHITE : BLACK;
+      const opp = other === BLACK ? g.black : g.white;
+      const since = opp.bot ? undefined : this.awaySince.get(opp.id);
+      if (since === undefined) return 'opponent_connected';
+      if (this.now() - since < this.awayClaimMs) return 'too_early';
+      return g.game.forfeit(other);
+    });
   }
 
   summary(g: LiveGame): GameSummary {

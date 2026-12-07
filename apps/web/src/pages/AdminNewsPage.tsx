@@ -3,6 +3,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { useAuth } from '../auth';
+import { TotpNotice, needsTotp } from '../components/SecuritySection';
 import { Markdown } from '../components/Markdown';
 import { CategoryTag, newsDate } from './NewsPage';
 
@@ -40,6 +41,7 @@ export function AdminNewsPage() {
 
   if (loading) return <p className="empty">読み込み中…</p>;
   if (account?.role !== 'admin') return <p className="empty">このページは管理者だけが使えます</p>;
+  if (needsTotp(account)) return <TotpNotice />;
 
   const save = async (publish: 'draft' | 'now' | 'keep') => {
     if (!editing) return;

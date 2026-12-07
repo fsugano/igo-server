@@ -27,6 +27,7 @@ import {
   ratingForRank,
 } from '@igo/shared';
 import Fastify, { FastifyReply, FastifyRequest } from 'fastify';
+import { randomBytes } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Server, Socket } from 'socket.io';
@@ -46,6 +47,7 @@ import { News, newsSchema } from './news.js';
 import { Settings } from './settings.js';
 import { Social } from './social.js';
 import { EventLimiter, originAllowed } from './socket-guard.js';
+import { otpauthUri } from './totp.js';
 import { UserRow, Users, dummyHash, toPublicUser, userJson, verifyPassword } from './users.js';
 
 const SESSION_COOKIE = 'sid';
@@ -58,6 +60,16 @@ const registerSchema = z.object({
   rank: z.string().regex(/^([1-9]|[12][0-9]|30)k$|^[1-9]d$/i),
 });
 const loginSchema = z.object({ username: z.string().max(32), password: z.string().max(200) });
+const secondFactorSchema = z.object({ ticket: z.string().max(100), code: z.string().max(20) });
+const totpCodeSchema = z.object({ code: z.string().max(20) });
+const totpPasswordSchema = z.object({ password: z.string().max(200) });
+const totpDisableSchema = z.object({ password: z.string().max(200), code: z.string().max(20) });
+
+/** How long the code step of a login may take, and how many wrong codes it allows. */
+const LOGIN_TICKET_MS = 5 * 60_000;
+const LOGIN_TICKET_TRIES = 5;
+/** Shown as the account's name in authenticator apps. */
+const TOTP_ISSUER = '囲碁対局場';
 const accountSettingsSchema = z.object({ allowRecording: z.boolean() }).strict();
 const profileSchema = z
   .object({
@@ -158,6 +170,16 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
     return n;
   };
 
+  /** Records a player going away or coming back, and shows it in their games. */
+  function setAway(userId: string, away: boolean) {
+    if (away === games.awaySince.has(userId)) return;
+    // Only players are tracked: for anyone else being away means nothing.
+    if (away && !games.playing(userId).length) return;
+    if (away) games.awaySince.set(userId, Date.now());
+    else games.awaySince.delete(userId);
+    for (const g of games.playing(userId)) io.to(gameRoom(g.id)).emit('game:update', games.view(g, spectators(g.id)));
+  }
+
   // ---- Evaluation gauge ----
   // Players never receive it; spectators see it a few moves late in games a person plays in.
   const gaugeRoom = (id: string) => `gauge:${id}`;
@@ -216,6 +238,8 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
       }
     },
     finished: async (g) => {
+      // Someone still away has nothing left to be claimed once their games are over.
+      for (const p of [g.black, g.white]) if (!games.playing(p.id).length) games.awaySince.delete(p.id);
       // Once the game is over nothing is hidden any more.
       if (gaugeWatchers(g.id)) emitGauge(g, true);
       gauge.forget(g.id);
@@ -230,8 +254,17 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
       broadcastLobby();
     },
     error: (e) => app.log.error(e),
-  }, Date.now, { engines, moveDelayMs: opts.moveDelayMs, aiVsAiDelayMs: opts.aiVsAiDelayMs });
+  }, Date.now, {
+    engines,
+    moveDelayMs: opts.moveDelayMs,
+    aiVsAiDelayMs: opts.aiVsAiDelayMs,
+    awayClaimMs: opts.awayClaimMs ?? (process.env.AWAY_CLAIM_SECONDS ? Number(process.env.AWAY_CLAIM_SECONDS) * 1000 : undefined),
+  });
   await games.loadActive();
+  // After a restart nobody is connected yet: players count as away until they come back.
+  for (const g of games.live.values()) {
+    for (const p of [g.black, g.white]) if (!p.bot) games.awaySince.set(p.id, Date.now());
+  }
 
   const cookieOpts = {
     path: '/',
@@ -256,8 +289,27 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
       reply.code(403).send({ error: 'forbidden' });
       return null;
     }
+    // Operator pages need two-step login (in production), so a leaked password alone cannot reach them.
+    if (u.role !== 'user' && config.staffTotp && !(await users.totpEnabled(u.id))) {
+      reply.code(403).send({ error: 'totp_required' });
+      return null;
+    }
     return u;
   }
+
+  /** Logins waiting for their code, by a random ticket. Kept in memory: a restart only means logging in again. */
+  const loginTickets = new Map<string, { userId: string; expires: number; tries: number }>();
+  const ticketSweep = setInterval(() => {
+    const now = Date.now();
+    for (const [k, t] of loginTickets) if (t.expires <= now) loginTickets.delete(k);
+  }, 60_000);
+  ticketSweep.unref();
+  app.addHook('onClose', async () => clearInterval(ticketSweep));
+
+  const accountOf = async (u: UserRow) => {
+    const totp = await users.totpEnabled(u.id);
+    return { role: u.role, allowRecording: u.allow_recording, totp, totpRequired: u.role !== 'user' && config.staffTotp };
+  };
 
   async function startSession(reply: FastifyReply, user: UserRow) {
     const token = await users.createSession(user.id, config.sessionDays);
@@ -293,8 +345,85 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
       return reply.code(401).send({ error: 'bad_credentials' });
     }
     if (cred.banned) return reply.code(403).send({ error: 'account_suspended' });
+    if (await users.totpEnabled(u.id)) {
+      const ticket = randomBytes(24).toString('base64url');
+      loginTickets.set(ticket, { userId: u.id, expires: Date.now() + LOGIN_TICKET_MS, tries: 0 });
+      return { secondFactor: true, ticket };
+    }
     await startSession(reply, u);
     return { user: toPublicUser(u) };
+  });
+
+  /** The second step of a login: a code from the authenticator app, or a recovery code. */
+  app.post('/api/auth/totp', authLimit, async (req, reply) => {
+    const p = secondFactorSchema.safeParse(req.body);
+    if (!p.success) return reply.code(400).send({ error: 'invalid_input' });
+    const t = loginTickets.get(p.data.ticket);
+    if (!t || t.expires <= Date.now()) {
+      loginTickets.delete(p.data.ticket);
+      return reply.code(401).send({ error: 'login_expired' });
+    }
+    const result = await users.checkSecondFactor(t.userId, p.data.code);
+    if (result === 'bad') {
+      if (++t.tries >= LOGIN_TICKET_TRIES) {
+        loginTickets.delete(p.data.ticket);
+        return reply.code(401).send({ error: 'login_expired' });
+      }
+      return reply.code(401).send({ error: 'bad_code' });
+    }
+    loginTickets.delete(p.data.ticket);
+    const u = await users.byId(t.userId);
+    if (!u) return reply.code(401).send({ error: 'login_expired' });
+    await startSession(reply, u);
+    return { user: toPublicUser(u), recoveryCodesLeft: result === 'recovery' ? await users.recoveryCodesLeft(u.id) : undefined };
+  });
+
+  // ---- Two-step login settings ----
+
+  app.get('/api/me/totp', async (req, reply) => {
+    const u = await currentUser(req);
+    if (!u) return reply.code(401).send({ error: 'login_required' });
+    const enabled = await users.totpEnabled(u.id);
+    return { enabled, recoveryCodesLeft: enabled ? await users.recoveryCodesLeft(u.id) : 0 };
+  });
+
+  /** Starts setting up. The password is asked again so that a borrowed session cannot attach someone else's phone. */
+  app.post('/api/me/totp/setup', authLimit, async (req, reply) => {
+    const u = await currentUser(req);
+    if (!u) return reply.code(401).send({ error: 'login_required' });
+    const p = totpPasswordSchema.safeParse(req.body);
+    if (!p.success) return reply.code(400).send({ error: 'invalid_input' });
+    const hash = await users.passwordHash(u.id);
+    if (!hash || !(await verifyPassword(p.data.password, hash))) return reply.code(401).send({ error: 'bad_password' });
+    if (await users.totpEnabled(u.id)) return reply.code(409).send({ error: 'totp_already_enabled' });
+    const secret = await users.startTotp(u.id);
+    return { secret, uri: otpauthUri(TOTP_ISSUER, u.username, secret) };
+  });
+
+  /** Confirms the first code; two-step login is on from here, and other sessions are logged out. */
+  app.post('/api/me/totp/enable', authLimit, async (req, reply) => {
+    const u = await currentUser(req);
+    if (!u) return reply.code(401).send({ error: 'login_required' });
+    const p = totpCodeSchema.safeParse(req.body);
+    if (!p.success) return reply.code(400).send({ error: 'invalid_input' });
+    const codes = await users.confirmTotp(u.id, p.data.code.replace(/\s/g, ''));
+    if (!codes) return reply.code(400).send({ error: 'bad_code' });
+    await users.deleteOtherSessions(u.id, req.cookies[SESSION_COOKIE]);
+    if (u.role !== 'user') await news.audit(u.id, 'totp.enable', u.id);
+    return { recoveryCodes: codes, account: await accountOf(u) };
+  });
+
+  app.post('/api/me/totp/disable', authLimit, async (req, reply) => {
+    const u = await currentUser(req);
+    if (!u) return reply.code(401).send({ error: 'login_required' });
+    const p = totpDisableSchema.safeParse(req.body);
+    if (!p.success) return reply.code(400).send({ error: 'invalid_input' });
+    const hash = await users.passwordHash(u.id);
+    if (!hash || !(await verifyPassword(p.data.password, hash))) return reply.code(401).send({ error: 'bad_password' });
+    if ((await users.checkSecondFactor(u.id, p.data.code)) === 'bad') return reply.code(401).send({ error: 'bad_code' });
+    await users.disableTotp(u.id);
+    if (u.role !== 'user') await news.audit(u.id, 'totp.disable', u.id);
+    return { account: await accountOf(u) };
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
@@ -306,7 +435,7 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
 
   app.get('/api/me', async (req) => {
     const u = await currentUser(req);
-    return { user: u ? toPublicUser(u) : null, account: u ? { role: u.role, allowRecording: u.allow_recording } : null };
+    return { user: u ? toPublicUser(u) : null, account: u ? await accountOf(u) : null };
   });
 
   app.patch('/api/me/settings', async (req, reply) => {
@@ -315,7 +444,7 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
     const p = accountSettingsSchema.safeParse(req.body);
     if (!p.success) return reply.code(400).send({ error: 'invalid_input' });
     await users.setAllowRecording(u.id, p.data.allowRecording);
-    return { account: { role: u.role, allowRecording: p.data.allowRecording } };
+    return { account: { ...(await accountOf(u)), allowRecording: p.data.allowRecording } };
   });
 
   // ---- Profile ----
@@ -784,6 +913,7 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
     if (me) {
       lobby.connect(me);
       socket.join(userRoom(me.id));
+      setAway(me.id, false);
       broadcastLobby();
     }
     const needUser = (ack: (r: { ok: false; error: string }) => void) => {
@@ -1082,6 +1212,7 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
     socket.on('game:toggleDead', gameAction((u, id, point: number) => games.toggleDead(id, u.id, Number(point))));
     socket.on('game:acceptScore', gameAction((u, id) => games.acceptScore(id, u.id)));
     socket.on('game:resume', gameAction((u, id) => games.resume(id, u.id)));
+    socket.on('game:claimAway', gameAction((u, id) => games.claimAway(id, u.id)));
 
     socket.on('game:chat', safe((gameId, text, ack) => {
       const u = needUser(ack);
@@ -1098,6 +1229,8 @@ export async function buildApp(config: Config, db: Db, opts: AppOptions = {}) {
 
     socket.on('disconnect', () => {
       if (!me) limiter.forget(limitKey);
+      // The last connection of a player gone: the opponent is told, and may claim the game after a while.
+      if (me && !io.sockets.adapter.rooms.get(userRoom(me.id))?.size) setAway(me.id, true);
       if (me && lobby.disconnect(me.id)) {
         challenges.dropUser(me.id);
         broadcastLobby();
