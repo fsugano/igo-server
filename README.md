@@ -174,14 +174,42 @@ docker compose up --build   # http://localhost:3000
 - `STAFF_TOTP`：運営（admin・staff）に二段階認証を必須にするか。`required` か `optional`。未設定なら本番は `required`、開発は `optional`
 - `UPLOAD_DIR`：プロフィール画像の保存先。Docker イメージでは `/data/uploads` で、`docker-compose.yml` はここにボリュームをつないでいます。コンテナを作り直しても画像が消えないよう、本番でも永続ボリュームをつないでください（台数を増やすときはオブジェクトストレージに移します）
 
+### メール（確認・パスワード再設定）
+
+- `RESEND_API_KEY`：[Resend](https://resend.com) の API キー。**未設定ならメールは送られず、本文（リンク）がサーバーのログに出ます**（開発用）
+- `MAIL_FROM`：差出人。例 `囲碁対局場 <no-reply@example.com>`。Resend で送信元ドメインを認証（SPF・DKIM の DNS 設定）してから、そのドメインのアドレスにします
+- `APP_URL`：メールのリンクに使うサイトのアドレス。例 `https://igo.example.com`（既定は開発用の `http://localhost:5173`）
+- `EMAIL_REQUIRED`：`true` なら新規登録にメールアドレスが必須で、確認が済むまでロビーのチャットと1対1のメッセージは使えません。未設定なら本番は `true`、開発は `false`
+- `REGISTRATIONS_PER_IP_PER_DAY`：同じアドレスからの1日の新規登録数（本番の既定 5）
+
+### 障害の通知と監視
+
+- `ALERT_WEBHOOK_URL`：Slack または Discord の「Incoming Webhook」の URL。サーバーのエラー（500）、データベースの障害、メールの送信失敗を投稿します（`scripts/backup.sh` も、curl のある環境ではバックアップの失敗を投稿します）（同じ内容は10分に1回、全体で1時間に20件まで）
+- `/api/health/ready`：データベースまで確認するヘルスチェック。[UptimeRobot](https://uptimerobot.com) などの外形監視に登録すると、落ちたときにメールで知らせてくれます
+- `METRICS_TOKEN`：設定すると `/api/metrics` で、接続数・対局数・メモリ・イベントループの遅れ・DB 接続数を JSON で返します（`Authorization: Bearer <トークン>`）
+
+### バックアップ
+
+- `docker compose up` すると `backup` サービスが**毎日**データベースとプロフィール画像を `backups` ボリュームに保存し、14日分残します（`scripts/backup.sh`）。マネージドの Postgres（Fly.io など）を使う場合も、その自動バックアップに加えて、このスクリプトを1日1回動かして**別の場所にも**コピーしておくと安心です
+- 一覧を見る：`docker compose run --rm --entrypoint ls backup -l /backups`
+- 戻すとき：アプリを止めてから
+
+  ```bash
+  docker compose stop app
+  docker compose run --rm --entrypoint bash backup /scripts/restore.sh /backups/igo-<日時>.dump /backups/uploads-<日時>.tar.gz
+  docker compose start app
+  ```
+
+- 手元の Windows（開発用 DB `igo-db`）のバックアップ：`powershell -ExecutionPolicy Bypass -File scripts\backup-local.ps1` で `backups\` に保存します
+- 年に数回は、バックアップを別のデータベースに戻してみて、実際に戻せることを確かめてください
+
 ## 今後の計画
 
 ### 公開前に必要なこと
 
-- メール認証、パスワード再設定、利用規約・プライバシーポリシー
+- 利用規約・プライバシーポリシーの確定（下書きは `/terms`・`/privacy`）
 - 整地フェーズの時間制限（切断時の扱いは実装済み：相手の接続が60秒切れたら、勝ちとして終えられます）
 - 不正対策：AI 使用の検知（着手一致率）、通報、ブロック、チャットのモデレーション
-- 監視（エラー通知、メトリクス）、DB バックアップ
 
 ### 規模拡大
 
