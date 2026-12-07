@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { useAuth } from '../auth';
+import { TotpNotice, needsTotp } from '../components/SecuritySection';
 import { Avatar, UserName } from '../components/UserBits';
 
 const TARGET: Record<Report['targetType'], string> = { user: '利用者', avatar: 'プロフィール画像', lobbychat: 'ロビーチャット', dm: '1対1のメッセージ' };
@@ -28,6 +29,7 @@ export function AdminReportsPage() {
 
   if (loading) return <p className="empty">読み込み中…</p>;
   if (account?.role !== 'admin') return <p className="empty">このページは管理者だけが使えます</p>;
+  if (needsTotp(account)) return <TotpNotice />;
 
   const resolve = async (r: Report, action: string) => {
     if (action === 'ban' && !window.confirm(`${r.targetUser?.displayName ?? 'この人'}を利用停止にします。よろしいですか？`)) return;

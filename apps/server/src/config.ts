@@ -17,6 +17,8 @@ export interface Config {
   allowedOrigins: string[];
   /** Where profile pictures are kept (absolute). Production should put a volume or object storage behind it. */
   uploadDir: string;
+  /** Whether staff and admins must use two-step login before the operator pages work. On by default in production. */
+  staffTotp: boolean;
 }
 
 export function loadConfig(env = process.env): Config {
@@ -38,6 +40,7 @@ export function loadConfig(env = process.env): Config {
       .map((s) => s.trim().replace(/\/$/, ''))
       .filter(Boolean),
     uploadDir: resolve(env.UPLOAD_DIR ?? 'data/uploads'),
+    staffTotp: env.STAFF_TOTP ? env.STAFF_TOTP === 'required' : production,
   };
 }
 

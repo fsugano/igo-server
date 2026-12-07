@@ -2,6 +2,7 @@ import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from 'no
 import { promisify } from 'node:util';
 import { PublicUser, Role, levelFor, rankLabel } from '@igo/shared';
 import type { Db } from './db.js';
+import { hashRecoveryCode, matchStep, newRecoveryCodes, newSecret } from './totp.js';
 
 const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, len: number) => Promise<Buffer>;
 
@@ -133,7 +134,8 @@ export class Users {
       const r = await client.query<{ avatar_id: string | null }>('SELECT avatar_id FROM users WHERE id = $1 FOR UPDATE', [id]);
       await client.query(
         `UPDATE users SET username = 'deleted_' || id, display_name = '退会したユーザー', password_hash = '!', avatar_id = NULL,
-           declared_rank = NULL, allow_recording = false, deleted_at = now()
+           declared_rank = NULL, allow_recording = false, deleted_at = now(),
+           totp_secret = NULL, totp_pending = NULL, totp_last_step = NULL, totp_enabled_at = NULL
          WHERE id = $1`,
         [id],
       );
@@ -188,6 +190,97 @@ export class Users {
       [hashToken(token)],
     );
     return r.rows[0] ?? null;
+  }
+
+  // ---- Two-step login (TOTP) ----
+
+  async totpEnabled(id: string): Promise<boolean> {
+    const r = await this.db.query('SELECT 1 FROM users WHERE id = $1 AND totp_secret IS NOT NULL', [id]);
+    return !!r.rowCount;
+  }
+
+  /** Starts setting up: a new secret, kept aside until a code from it is confirmed. */
+  async startTotp(id: string): Promise<string> {
+    const secret = newSecret();
+    await this.db.query('UPDATE users SET totp_pending = $2 WHERE id = $1', [id, secret]);
+    return secret;
+  }
+
+  /**
+   * Turns two-step login on once a code from the new secret matches. Returns the recovery codes (shown once),
+   * or null for a wrong code.
+   */
+  async confirmTotp(id: string, code: string, now = Date.now()): Promise<string[] | null> {
+    const r = await this.db.query<{ totp_pending: string | null }>('SELECT totp_pending FROM users WHERE id = $1', [id]);
+    const pending = r.rows[0]?.totp_pending;
+    const step = pending ? matchStep(pending, code, now) : null;
+    if (!pending || step === null) return null;
+    const codes = newRecoveryCodes();
+    const client = await this.db.connect();
+    try {
+      await client.query('BEGIN');
+      const u = await client.query(
+        `UPDATE users SET totp_secret = totp_pending, totp_pending = NULL, totp_last_step = $3, totp_enabled_at = now()
+         WHERE id = $1 AND totp_pending = $2`,
+        [id, pending, step],
+      );
+      if (!u.rowCount) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      await client.query('DELETE FROM totp_recovery_codes WHERE user_id = $1', [id]);
+      for (const c of codes) await client.query('INSERT INTO totp_recovery_codes (user_id, code_hash) VALUES ($1, $2)', [id, hashRecoveryCode(c)]);
+      await client.query('COMMIT');
+      return codes;
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Checks a code from the app, or one of the recovery codes (each works once).
+   * A code from the app is accepted once only: a step not newer than the last one is refused.
+   */
+  async checkSecondFactor(id: string, input: string, now = Date.now()): Promise<'ok' | 'recovery' | 'bad'> {
+    const code = input.trim();
+    if (/^\d{6}$/.test(code.replace(/\s/g, ''))) {
+      const r = await this.db.query<{ totp_secret: string | null }>('SELECT totp_secret FROM users WHERE id = $1', [id]);
+      const secret = r.rows[0]?.totp_secret;
+      const step = secret ? matchStep(secret, code.replace(/\s/g, ''), now) : null;
+      if (step === null) return 'bad';
+      const u = await this.db.query(
+        'UPDATE users SET totp_last_step = $2 WHERE id = $1 AND (totp_last_step IS NULL OR totp_last_step < $2)',
+        [id, step],
+      );
+      return u.rowCount ? 'ok' : 'bad';
+    }
+    const u = await this.db.query(
+      'UPDATE totp_recovery_codes SET used_at = now() WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL',
+      [id, hashRecoveryCode(code)],
+    );
+    return u.rowCount ? 'recovery' : 'bad';
+  }
+
+  async recoveryCodesLeft(id: string): Promise<number> {
+    const r = await this.db.query<{ n: string }>('SELECT count(*) AS n FROM totp_recovery_codes WHERE user_id = $1 AND used_at IS NULL', [id]);
+    return Number(r.rows[0].n);
+  }
+
+  /** Turns two-step login off (also used by the reset command when the phone and the codes are both lost). */
+  async disableTotp(id: string): Promise<void> {
+    await this.db.query(
+      'UPDATE users SET totp_secret = NULL, totp_pending = NULL, totp_last_step = NULL, totp_enabled_at = NULL WHERE id = $1',
+      [id],
+    );
+    await this.db.query('DELETE FROM totp_recovery_codes WHERE user_id = $1', [id]);
+  }
+
+  /** Logs out everywhere but here, e.g. once two-step login is turned on. */
+  async deleteOtherSessions(userId: string, keepToken: string | undefined): Promise<void> {
+    await this.db.query('DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2', [userId, keepToken ? hashToken(keepToken) : '']);
   }
 
   async setRole(username: string, role: Role): Promise<UserRow | null> {

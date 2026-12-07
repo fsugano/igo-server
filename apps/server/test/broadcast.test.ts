@@ -121,7 +121,7 @@ describe('operator settings', () => {
 
     await db.query(`UPDATE users SET role = 'admin' WHERE username = 'boss'`);
     const me = await (await api('/api/me', admin.cookie)).json();
-    expect(me.account).toEqual({ role: 'admin', allowRecording: false });
+    expect(me.account).toEqual({ role: 'admin', allowRecording: false, totp: false, totpRequired: false });
     for (const bad of [{ liveDelayMoves: 0 }, { liveDelayMoves: 11 }, { liveDelayMoves: 2.5 }, { recordingMethod: 'canvas' }, { other: 1 }]) {
       expect((await api('/api/admin/settings', admin.cookie, { method: 'PATCH', body: bad })).status).toBe(400);
     }

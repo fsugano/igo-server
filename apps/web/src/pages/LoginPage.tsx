@@ -16,6 +16,9 @@ export function LoginPage() {
   const [rank, setRank] = useState('10k');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  /** Set once the password was right and a code from the authenticator app is needed. */
+  const [ticket, setTicket] = useState<string | null>(null);
+  const [code, setCode] = useState('');
   const { setUser } = useAuth();
   const navigate = useNavigate();
 
@@ -29,6 +32,11 @@ export function LoginPage() {
     setBusy(true);
     try {
       const r = mode === 'login' ? await api.login(username, password) : await api.register(username, password, rank);
+      if ('secondFactor' in r) {
+        setTicket(r.ticket);
+        setCode('');
+        return;
+      }
       setUser(r.user);
       navigate('/');
     } catch (err) {
@@ -37,6 +45,67 @@ export function LoginPage() {
       setBusy(false);
     }
   };
+
+  const submitCode = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!ticket) return;
+    setError('');
+    setBusy(true);
+    try {
+      const r = await api.loginCode(ticket, code);
+      setUser(r.user);
+      if (r.recoveryCodesLeft !== undefined) {
+        window.alert(`リカバリーコードでログインしました。残りは${r.recoveryCodesLeft}個です。スマホを替えた場合は、設定から二段階認証を設定し直してください。`);
+      }
+      navigate('/');
+    } catch (err) {
+      const m = (err as Error).message;
+      setError(errorText(m));
+      if (m === 'login_expired') {
+        setTicket(null);
+        setPassword('');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (ticket) {
+    return (
+      <div className="card narrow">
+        <h2>二段階認証</h2>
+        <form onSubmit={submitCode} className="form">
+          <p className="meta">認証アプリ（Google Authenticator など）に表示されている6桁のコードを入力してください。スマホが手元にないときは、リカバリーコードも使えます。</p>
+          <label>
+            確認コード
+            <input
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              autoFocus
+              maxLength={20}
+              required
+            />
+          </label>
+          {error && <p className="error">{error}</p>}
+          <button className="primary" disabled={busy}>
+            ログイン
+          </button>
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              setTicket(null);
+              setError('');
+            }}
+          >
+            ‹ 戻る
+          </button>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="card narrow">

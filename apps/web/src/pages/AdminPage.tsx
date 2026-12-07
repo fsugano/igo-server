@@ -3,6 +3,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AdminSettings, api, errorText } from '../api';
 import { useAuth } from '../auth';
+import { TotpNotice, needsTotp } from '../components/SecuritySection';
 import { call, getSocket } from '../socket';
 
 /** Operators' menu: settings (admins change them, staff can read them) and live games to record. */
@@ -10,6 +11,7 @@ export function AdminPage() {
   const { account, loading } = useAuth();
   if (loading) return <p className="empty">読み込み中…</p>;
   if (!canBroadcast(account?.role)) return <p className="empty">このページは運営だけが使えます</p>;
+  if (needsTotp(account)) return <TotpNotice />;
   return (
     <div className="admin">
       {account?.role === 'admin' && (

@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api, errorText } from '../api';
 import { useAuth } from '../auth';
+import { TotpNotice, needsTotp } from '../components/SecuritySection';
 import { Board, pointName } from '../components/Board';
 import { Clock } from '../components/Clock';
 import { Gauge, GaugeGraph, useGauge } from '../components/Gauge';
@@ -20,6 +21,7 @@ export function BroadcastPage() {
   const { account, loading } = useAuth();
   if (loading) return <p className="empty">読み込み中…</p>;
   if (!canBroadcast(account?.role)) return <p className="empty">収録モードは運営だけが使えます</p>;
+  if (needsTotp(account)) return <TotpNotice />;
   return <Broadcast id={id} />;
 }
 
